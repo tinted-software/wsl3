@@ -9,11 +9,15 @@
 //! `rdp_test.rs`), kept around to resume that work later.
 
 #[cfg(windows)]
+mod agent_client;
+#[cfg(windows)]
 mod console;
 #[cfg(windows)]
 mod hcs;
 #[cfg(windows)]
 mod hvsocket;
+#[cfg(windows)]
+mod initramfs;
 mod rdp_test;
 #[cfg(windows)]
 mod vm;
@@ -177,10 +181,26 @@ fn run_wsl(cli: Cli) -> anyhow::Result<()> {
 
     println!("VM `{}` started.", vm.id());
 
-    if !cli.command.is_empty() || cli.exec.is_some() || cli.user.is_some() || cli.cd.is_some() {
+    if cli.user.is_some() {
         println!(
-            "Ignoring --exec/--user/--cd/command; guest command execution is not implemented yet."
+            "Note: --user is not implemented yet (wsl3-agent always runs as root); ignoring it."
         );
+    }
+
+    let argv: Vec<String> = if let Some(exec) = &cli.exec {
+        exec.split_whitespace().map(str::to_owned).collect()
+    } else {
+        cli.command.clone()
+    };
+
+    if !argv.is_empty() {
+        let options = agent_client::ExecOptions {
+            argv: &argv,
+            cwd: cli.cd.as_deref(),
+            uid: None,
+        };
+        let code = agent_client::exec(vm.id(), options).context("exec in guest")?;
+        std::process::exit(code);
     }
 
     match com_pipe {

@@ -3450,6 +3450,7 @@ dependencies = [
  "ironrdp",
  "ironrdp-blocking",
  "pico-args",
+ "serde",
  "serde_json",
  "sspi",
  "tokio-rustls",

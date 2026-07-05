@@ -91,7 +91,7 @@ fn parse_vm_id(systems: &serde_json::Value) -> anyhow::Result<GUID> {
     bail!("no running WSL compute system found (is a WSL distro running?)")
 }
 
-fn parse_guid(s: &str) -> anyhow::Result<GUID> {
+pub fn parse_guid(s: &str) -> anyhow::Result<GUID> {
     let bytes = uuid_bytes(s)?;
     Ok(GUID {
         data1: u32::from_be_bytes(bytes[0..4].try_into().unwrap()),

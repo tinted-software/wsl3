@@ -151,7 +151,7 @@ impl Vm {
             None => {}
         }
 
-        let document = build_document(config);
+        let document = build_document(config).context("build compute system document")?;
 
         let handle = create(id, &document).context("HcsCreateComputeSystem")?;
 
@@ -228,7 +228,25 @@ fn state_of(id: &str) -> anyhow::Result<Option<String>> {
         .map(str::to_owned))
 }
 
-fn build_document(config: &VmConfig) -> String {
+/// Returns the underlying Hyper-V VM GUID (HCS's `RuntimeId`, distinct from the human-chosen
+/// `id`/`Id` name) for the compute system named `id` — needed to open a Hyper-V socket to it.
+pub fn runtime_id(id: &str) -> anyhow::Result<windows_sys::core::GUID> {
+    let query = serde_json::json!({ "Ids": [id] }).to_string();
+    let systems = crate::hcs::enumerate(Some(&query))?;
+    let systems = systems
+        .as_array()
+        .context("HCS enumerate result is not a JSON array")?;
+
+    let runtime_id = systems
+        .first()
+        .and_then(|system| system.get("RuntimeId"))
+        .and_then(|v| v.as_str())
+        .with_context(|| format!("no RuntimeId found for compute system `{id}`"))?;
+
+    crate::hcs::parse_guid(runtime_id)
+}
+
+fn build_document(config: &VmConfig) -> anyhow::Result<String> {
     let mut chipset = serde_json::json!({});
     let mut devices = serde_json::json!({
         "HvSocket": {
@@ -240,22 +258,27 @@ fn build_document(config: &VmConfig) -> String {
     });
 
     match &config.disk_path {
-        // Boot straight into the attached ext4 disk; no WSL initrd (it implements its own
+        // Boot our own tiny busybox-based initramfs (see `initramfs.rs`), which mounts
+        // /proc,/sys,/dev, mounts the attached disk, and `switch_root`s into the real
+        // distribution's own `/sbin/init`. Not the stock WSL initrd (it implements its own
         // vsock-based init protocol against `wslservice.exe`, which we don't speak).
         Some(disk_path) => {
             // `console=ttyS0,115200` + `8250_core.*`: matches Microsoft's own LCOW kernel cmdline
             // (hcsshim's `create_lcow.go`) for this exact ComPorts/serial-console setup. Without
             // an explicit baud rate the console defaults to a much slower rate, which combined
             // with Hyper-V's emulated-UART overhead made every command's output crawl.
-            let mut kernel_cmdline =
-                "root=/dev/sda rw rootwait 8250_core.nr_uarts=1 8250_core.skip_txen_test=1 console=ttyS0,115200 earlyprintk=ttyS0,115200 panic=-1"
-                    .to_owned();
-            if config.com_pipe.is_some() {
-                kernel_cmdline.push_str(" init=/bin/sh");
-            }
+            let kernel_cmdline =
+                "rootwait 8250_core.nr_uarts=1 8250_core.skip_txen_test=1 console=ttyS0,115200 earlyprintk=ttyS0,115200 panic=-1".to_owned();
+
+            let initramfs_dir = std::env::temp_dir().join("wsl3-initramfs");
+            let initrd_path = crate::initramfs::build(&initramfs_dir)
+                .context("build initramfs")?
+                .to_string_lossy()
+                .into_owned();
 
             chipset["LinuxKernelDirect"] = serde_json::json!({
                 "KernelFilePath": KERNEL_PATH,
+                "InitRdPath": initrd_path,
                 "KernelCmdLine": kernel_cmdline,
             });
 
@@ -285,7 +308,7 @@ fn build_document(config: &VmConfig) -> String {
         });
     }
 
-    serde_json::json!({
+    let document = serde_json::json!({
         "Owner": OWNER,
         "SchemaVersion": { "Major": 2, "Minor": 1 },
         // `false`: the VM must survive `wsl3`'s own process exiting, since there is no resident
@@ -309,7 +332,9 @@ fn build_document(config: &VmConfig) -> String {
             "Devices": devices
         }
     })
-    .to_string()
+    .to_string();
+
+    Ok(document)
 }
 
 fn create(id: &str, document: &str) -> anyhow::Result<HCS_SYSTEM> {

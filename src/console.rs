@@ -40,10 +40,13 @@ pub fn interactive(pipe_path: &str) -> anyhow::Result<()> {
     let writer_thread = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut stdout = std::io::stdout();
-        let start = std::time::Instant::now();
         loop {
+            // `ReadFile` on this named pipe was observed to coalesce/delay bytes when called in a
+            // plain blocking loop; polling readiness with `PeekNamedPipe` first avoids that.
             let handle = reader.as_raw_handle();
             let mut total_bytes_avail = 0u32;
+            // SAFETY: `handle` is a valid, open pipe handle; the other out-params are optional
+            // and null is allowed per the API contract.
             let res = unsafe {
                 windows_sys::Win32::System::Pipes::PeekNamedPipe(
                     handle as _,
@@ -62,16 +65,9 @@ pub fn interactive(pipe_path: &str) -> anyhow::Result<()> {
                 continue;
             }
 
-            let read_start = std::time::Instant::now();
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    tracing::debug!(
-                        n,
-                        elapsed_ms = start.elapsed().as_millis(),
-                        read_ms = read_start.elapsed().as_millis(),
-                        "console: read from guest"
-                    );
                     if stdout.write_all(&buf[..n]).is_err() || stdout.flush().is_err() {
                         break;
                     }
@@ -88,14 +84,7 @@ pub fn interactive(pipe_path: &str) -> anyhow::Result<()> {
         match stdin.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let write_start = std::time::Instant::now();
-                let result = pipe.write_all(&buf[..n]);
-                tracing::debug!(
-                    n,
-                    write_ms = write_start.elapsed().as_millis(),
-                    "console: wrote to guest"
-                );
-                if result.is_err() {
+                if pipe.write_all(&buf[..n]).is_err() {
                     break;
                 }
             }
